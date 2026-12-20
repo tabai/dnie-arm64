@@ -28,14 +28,14 @@ if ($raizOk) { Escribir-OK 'Raiz AC RAIZ DNIE 2' }         else { Escribir-Error
 if ((-not $armOk) -or (-not $raizOk)) { Escribir-Aviso 'Faltan componentes. Ejecuta Instalar.cmd' }
 
 Escribir-Titulo 'Tarjeta'
-if (Hay-Tarjeta) {
-    $atr = Leer-ATR
+$atr = $null
+if (Hay-Tarjeta) { $atr = Leer-ATR }
+if ($atr) {
     Escribir-OK 'DNIe en el lector y detectado'
-    if ($atr) {
-        Escribir-Info "        ATR: $(Convertir-Hex $atr)"
-        if (Es-DNIe $atr) { Escribir-Info '        Reconocido como DNIe (firma "jDNIe")' }
-    }
-    $listo = $true
+    Escribir-Info "        ATR: $(Convertir-Hex $atr)"
+    if (Es-DNIe $atr) { Escribir-Info '        Reconocido como DNIe (firma "jDNIe")' }
+    # Listo de verdad = tarjeta legida Y componentes minimos presentes.
+    $listo = $armOk -and $raizOk
 } else {
     Escribir-Aviso 'No hay ninguna tarjeta en el lector.'
     Escribir-Info  '        Introduce el DNIe (lector conectado, LED apagado) y vuelve'
@@ -48,6 +48,11 @@ if ($listo) {
     Write-Host '  ==========================================' -ForegroundColor Green
     Write-Host '    TODO LISTO: puedes hacer tu tramite'        -ForegroundColor Green
     Write-Host '  ==========================================' -ForegroundColor Green
+} elseif ($atr) {
+    Write-Host '  ==========================================' -ForegroundColor Yellow
+    Write-Host '    Tarjeta detectada, pero faltan'             -ForegroundColor Yellow
+    Write-Host '    componentes (ejecuta Instalar.cmd)'         -ForegroundColor Yellow
+    Write-Host '  ==========================================' -ForegroundColor Yellow
 } else {
     Write-Host '  ==========================================' -ForegroundColor Yellow
     Write-Host '    Falta introducir el DNIe en el lector'      -ForegroundColor Yellow

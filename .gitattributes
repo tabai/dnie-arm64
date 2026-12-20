@@ -1,0 +1,15 @@
+# Finales de linea deterministas, independientes de core.autocrlf.
+# Sin esto, un clon en Windows (autocrlf=true por defecto) convierte LF->CRLF
+# y las huellas de SHA256SUMS.txt dejan de coincidir (12 de 18 ficheros).
+#
+#  .ps1/.md/.txt  -> LF  (PowerShell y GitHub los manejan bien; las huellas
+#                         se calculan sobre este contenido)
+#  .cmd           -> CRLF (cmd.exe es mas feliz con CRLF)
+* text=auto eol=lf
+*.ps1 text eol=lf
+*.cmd text eol=crlf
+*.md text eol=lf
+*.txt text eol=lf
+LICENSE text eol=lf
+.gitignore text eol=lf
+.gitattributes text eol=lf

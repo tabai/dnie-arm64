@@ -1,4 +1,4 @@
-# =============================================================================
+﻿# =============================================================================
 #  Diagnostico.ps1  -  Por que falla el DNIe y que hacer
 #
 #  Uso:
@@ -31,16 +31,25 @@ $slots = ''
 if (Test-Path $tool) { $slots = (cmd /c "`"$tool`" --list-slots 2>&1") -join "`r`n" }
 Write-Host $slots
 
-if ($slots -match '\(empty\)') {
-    Hallazgo 'El lector se ve pero la tarjeta aparece vacia' `
-        'El DNIe no esta bien introducido, o el lector no le da corriente al chip.' `
-        'Saca el DNIe y vuelvelo a meter con el lector conectado y en reposo (LED apagado). Nunca desconectes el USB con la tarjeta puesta.'
-} elseif ($slots -match 'DNI electr') {
-    Escribir-OK 'La tarjeta se detecta y es un DNI electronico (DGP-FNMT).'
+# Senal POSITIVA (Hay-Tarjeta lee el ATR). No fiarse de "(empty)": si el
+# lector esta desconectado, pkcs11-tool ni siquiera imprime slots.
+if (-not (Existe-OpenSC 'ARM64')) {
+    Hallazgo 'No se puede comprobar la tarjeta: falta OpenSC ARM64' `
+        'Sin opensc-tool no hay forma de leer el ATR, y cualquier otra lectura seria una conjetura.' `
+        'Ejecuta Instalar.cmd instalando OpenSC ARM64.'
+} elseif (Hay-Tarjeta) {
+    $atrD = Leer-ATR
+    if ($atrD -and (Es-DNIe $atrD)) {
+        Escribir-OK 'La tarjeta se detecta y es un DNI electronico (DGP-FNMT).'
+    } else {
+        Hallazgo 'Hay una tarjeta pero no se reconoce como DNIe' `
+            'Puede no ser un DNIe, o el driver card-dnie de OpenSC no la identifica.' `
+            'Comprueba que sea un DNIe vigente. Si lo es, ejecuta Instalar.cmd con la tarjeta puesta.'
+    }
 } else {
-    Hallazgo 'Hay una tarjeta pero no se reconoce como DNIe' `
-        'Puede no ser un DNIe, o el driver card-dnie de OpenSC no la identifica.' `
-        'Comprueba que sea un DNIe vigente. Si lo es, ejecuta Instalar.ps1 con la tarjeta puesta.'
+    Hallazgo 'No se lee ninguna tarjeta' `
+        'El DNIe no esta bien introducido, el lector no le da corriente al chip, o el lector no esta conectado.' `
+        'Saca el DNIe y vuelvelo a meter con el lector conectado y en reposo (LED apagado). Nunca desconectes el USB con la tarjeta puesta.'
 }
 
 # --- B. El registro --------------------------------------------------------
@@ -49,7 +58,7 @@ $clave = Join-Path $script:RAIZ_REGISTRO $script:NOMBRE_CLAVE
 if (-not (Test-Path $clave)) {
     Hallazgo 'No existe la entrada del DNIe en la base Calais' `
         'Windows no sabe que minidriver cargar para tu tarjeta.' `
-        'Ejecuta Instalar.ps1 con el DNIe en el lector.'
+        'Ejecuta Instalar.cmd con el DNIe en el lector.'
 } else {
     $it   = Get-Item $clave
     $atrR = Convertir-Hex ([byte[]]$it.GetValue('ATR'))
@@ -92,14 +101,18 @@ if (-not (Test-Path $clave)) {
 
 # --- C. Servicios ----------------------------------------------------------
 Escribir-Titulo 'C. Servicios de Windows'
+# OJO: ScDeviceEnum es de arranque bajo demanda: parado en reposo es NORMAL.
+# El que debe estar en marcha es SCardSvr (Tarjeta inteligente).
 foreach ($n in @('SCardSvr','ScDeviceEnum')) {
     $svc = Get-Service $n -ErrorAction SilentlyContinue
-    if ($svc) {
-        if ($svc.Status -eq 'Running') { Escribir-OK "$n : $($svc.Status)" }
-        else {
-            Escribir-Aviso "$n : $($svc.Status) ($($svc.StartType))"
-            Escribir-Info  ("        Deberia arrancarse solo; si no, inicia-lo con: Start-Service $n")
-        }
+    if (-not $svc) { continue }
+    if ($svc.Status -eq 'Running') {
+        Escribir-OK "$n : $($svc.Status)"
+    } elseif ($n -eq 'ScDeviceEnum') {
+        Escribir-Info "  $n : $($svc.Status) ($($svc.StartType)) - normal en reposo, arranca a demanda"
+    } else {
+        Escribir-Aviso "$n : $($svc.Status) ($($svc.StartType))"
+        Escribir-Info  ("        Deberia arrancarse solo; si no, inicia-lo con: Start-Service $n")
     }
 }
 
@@ -112,7 +125,7 @@ if ($dnie2) {
 } else {
     Hallazgo 'certutil dice CERT_E_CHAINING / "no se pudo crear la cadena"' `
         'Falta el certificado raiz AC RAIZ DNIE 2 en el almacen de confianza.' `
-        'Ejecuta Instalar.ps1 (la descarga, verifica la huella contra la oficial de la Policia y la instala).'
+        'Ejecuta Instalar.cmd (la descarga, verifica la huella contra la oficial de la Policia y la instala).'
 }
 
 $log = "$env:TEMP\dnie-diagnostico-certutil.txt"
@@ -134,7 +147,7 @@ if (-not (Existe-AutoFirma)) {
     if (-not (Test-Path $dll)) {
         Hallazgo 'AutoFirma no ve ningun certificado del DNIe' `
             'AutoFirma corre emulado con un JRE x64 y NO puede cargar el minidriver ARM64. Necesita el PKCS#11 x64 de OpenSC.' `
-            'Instala OpenSC x64 (Instalar.ps1 lo hace) y reinicia AutoFirma.'
+            'Instala OpenSC x64 (Instalar.cmd lo hace) y reinicia AutoFirma.'
     } else {
         Escribir-OK "PKCS#11 x64 disponible: $dll"
         if (-not (Hay-Tarjeta)) {

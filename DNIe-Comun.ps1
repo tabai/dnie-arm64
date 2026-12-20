@@ -1,4 +1,4 @@
-# =============================================================================
+﻿# =============================================================================
 #  DNIe-Comun.ps1  -  Funciones compartidas para DNIe en Windows ARM64
 #
 #  Parte del paquete "DNIe para portatiles Snapdragon X".
@@ -96,6 +96,10 @@ function Descargar-Verificada {
         contenido se verifica luego por otro metodo, p.ej. huella del .crt
         de un zip). Devuelve $true solo si todo va bien. #>
     param([string]$Url, [string]$Destino, [string]$HashEsperado)
+
+    # PowerShell 5.1 puede quedar en TLS 1.0/1.1 por defecto en equipos
+    # antiguos; GitHub y la Policia exigen TLS 1.2+.
+    try { [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12 } catch { }
 
     if ([string]::IsNullOrWhiteSpace($HashEsperado)) {
         if (Test-Path $Destino) { Remove-Item $Destino -Force }
@@ -308,47 +312,122 @@ function Existe-AutoFirma {
     return (Test-Path 'C:\Program Files\Autofirma\Autofirma\AutofirmaCommandLine.exe')
 }
 
-function Configurar-AutoFirma {
-    <#  AutoFirma corre con un JRE x64 emulado y no puede cargar el minidriver
-        ARM64. Se le registra el PKCS#11 x64 de OpenSC para que hable
-        directamente con el chip. #>
+function Comprobar-AutoFirma {
+    <#  Comprueba (sin escribir nada) si AutoFirma puede ver el DNIe.
+
+        NOTA: una primera version de este paquete escribia un fichero
+        `.afirma\autofirma-extra-pkcs11.properties` presumiendo que AutoFirma
+        lo leia. No hay evidencia de ello: AutoFirma ya listaba los
+        certificados del DNIe ANTES de que ese fichero existiera, y ninguna
+        documentacion de AutoFirma menciona ese nombre. Se ha retirado ese
+        mecanismo inventado; lo que AutoFirma usa en la practica es el
+        minidriver/PKCS#11 x64 que instala OpenSC x64. Si el fichero heredado
+        existe en el perfil, Desinstalar.ps1 lo limpia. #>
     $dll = Ruta-PKCS11X64
+    if (-not (Existe-AutoFirma)) {
+        Escribir-Aviso 'AutoFirma no esta instalado. Se omite la comprobacion.'
+        Escribir-Info  '        (Solo hace falta para FIRMAR documentos, no para entrar en sedes)'
+        return $true
+    }
     if (-not (Test-Path $dll)) {
         Escribir-Aviso "Falta el PKCS#11 x64 ($dll). Instala antes OpenSC x64."
         return $false
     }
-    if (-not (Existe-AutoFirma)) {
-        Escribir-Aviso 'AutoFirma no esta instalado. Se omite su configuracion.'
+    Escribir-OK "PKCS#11 x64 presente: $dll"
+    if (-not (Hay-Tarjeta)) {
+        Escribir-Info '        (sin tarjeta en el lector no se puede comprobar AutoFirma)'
         return $true
     }
-
-    # AutoFirma acepta modulos PKCS#11 adicionales declarados en su configuracion.
-    $conf = "$env:USERPROFILE\.afirma\autofirma-extra-pkcs11.properties"
-    $contenido = @(
-        "# Anadido por DNIe-Snapdragon-ARM64"
-        "# Modulo PKCS#11 x64 de OpenSC: necesario porque AutoFirma corre emulado"
-        "# y no puede cargar el minidriver ARM64 del DNIe."
-        "provider.1.name=OpenSC DNIe (x64)"
-        "provider.1.className=sun.security.pkcs11.SunPKCS11"
-        "provider.1.library=$dll"
-    ) -join "`r`n"
-
-    try {
-        Set-Content -Path $conf -Value $contenido -Encoding ASCII -Force
-        Escribir-OK "Configuracion de AutoFirma escrita en $conf"
-        Escribir-Info '  (reinicia AutoFirma para que la aplique)'
+    $out = Verificar-AutoFirma
+    if ($out -match 'CertAutenticacion' -and $out -match 'CertFirmaDigital') {
+        Escribir-OK 'AutoFirma ve los certificados de autenticacion y firma.'
         return $true
-    } catch {
-        Escribir-Aviso "No se pudo escribir la configuracion de AutoFirma: $($_.Exception.Message)"
-        return $false
     }
+    Escribir-Aviso 'AutoFirma NO lista los certificados del DNIe.'
+    Escribir-Info  '        Reinicia AutoFirma con el DNIe ya puesto en el lector.'
+    if ($out) { Escribir-Info "        Salida: $out" }
+    return $false
 }
+
+# Compatibilidad: nombre antiguo usado por versiones anteriores del instalador.
+function Configurar-AutoFirma { return (Comprobar-AutoFirma) }
 
 function Verificar-AutoFirma {
     $af = 'C:\Program Files\Autofirma\Autofirma\AutofirmaCommandLine.exe'
     if (-not (Test-Path $af)) { return $null }
     $out = (cmd /c "`"$af`" listaliases -store dni 2>&1") -join "`r`n"
     return $out
+}
+
+# --- Notificaciones de opensc-notify (opensc.conf) --------------------------
+# CLAVE: en OpenSC las notificaciones estan DESACTIVADAS por defecto
+# (notify_card_inserted = off). Sin esta configuracion opensc-notify muestra
+# el icono pero NUNCA avisa. Ademas el registro de OpenSC (ConfigFile) puede
+# apuntar al opensc.conf de la version x64, asi que se escribe en AMBOS.
+function Contenido-OpenscConfDNIe {
+    return @(
+        '# Configuracion anadida por DNIe-Snapdragon-ARM64: notificaciones de opensc-notify.',
+        '# En OpenSC vienen desactivadas por defecto (default=off).',
+        'app default {',
+        '	notify_card_inserted = "DNIe introducido";',
+        '	notify_card_inserted_text = "El DNI electronico esta listo para usar";',
+        '	notify_card_removed = "DNIe extraido";',
+        '	notify_card_removed_text = "Se ha retirado el DNI del lector";',
+        '	notify_pin_good = "PIN correcto";',
+        '	notify_pin_good_text = "La tarjeta esta desbloqueada";',
+        '	notify_pin_bad = "PIN incorrecto";',
+        '	notify_pin_bad_text = "CUIDADO: tres PIN erroneos bloquean el DNIe";',
+        '}'
+    ) -join "`r`n"
+}
+
+function Configurar-NotificacionesOpenSC {
+    <#  Escribe la configuracion de notificaciones en los opensc.conf de
+        OpenSC ARM64 y x64, guardando el original como .bak la primera vez. #>
+    $escritos = 0
+    foreach ($dir in @($script:DIR_OPENSC_ARM64, $script:DIR_OPENSC_X64)) {
+        $conf = Join-Path $dir 'opensc.conf'
+        if (-not (Test-Path $conf)) { continue }
+        $bak = "$conf.bak"
+        try {
+            if (-not (Test-Path $bak)) { Copy-Item $conf $bak -Force }
+            [System.IO.File]::WriteAllText($conf, (Contenido-OpenscConfDNIe) + "`r`n", [System.Text.Encoding]::ASCII)
+            $escritos++
+        } catch {
+            Escribir-Aviso "No se pudo configurar $conf : $($_.Exception.Message)"
+        }
+    }
+    if ($escritos -gt 0) {
+        Escribir-OK "Notificaciones de opensc-notify activadas en $escritos configuracion(es)"
+        Escribir-Info '  (opensc-notify las lee al arrancar: reinicialo si estaba abierto)'
+    } else {
+        Escribir-Aviso 'No se pudo escribir opensc.conf (suele faltar permisos de administrador).'
+    }
+    return ($escritos -gt 0)
+}
+
+function Restaurar-OpenscConf {
+    <#  Revierte opensc.conf al original (.bak) si existe; si no, lo deja con
+        el bloque por defecto minimo. Lo usa Desinstalar.ps1. #>
+    foreach ($dir in @($script:DIR_OPENSC_ARM64, $script:DIR_OPENSC_X64)) {
+        $conf = Join-Path $dir 'opensc.conf'
+        $bak  = "$conf.bak"
+        if (Test-Path $bak) {
+            try {
+                Copy-Item $bak $conf -Force
+                Remove-Item $bak -Force
+                Escribir-OK "opensc.conf restaurado: $conf"
+            } catch {
+                Escribir-Aviso "No se pudo restaurar $conf : $($_.Exception.Message)"
+            }
+        } elseif (Test-Path $conf) {
+            $txt = Get-Content $conf -Raw
+            if ($txt -match 'DNIe-Snapdragon-ARM64') {
+                [System.IO.File]::WriteAllText($conf, "app default {`r`n}`r`n", [System.Text.Encoding]::ASCII)
+                Escribir-OK "opensc.conf limpio (sin copia de seguridad previa): $conf"
+            }
+        }
+    }
 }
 
 # --- Indicador de bandeja (a peticion, NO residente) -----------------------
@@ -363,6 +442,9 @@ function Configurar-Notify {
     $exe   = Join-Path $script:DIR_OPENSC_ARM64 'tools\opensc-notify.exe'
     $lanza = Join-Path $PSScriptRoot 'Iniciar-Indicador.cmd'
     $parar = Join-Path $PSScriptRoot 'Detener.ps1'
+
+    # Sin esto opensc-notify no avisa nunca (notificaciones = off por defecto).
+    Configurar-NotificacionesOpenSC | Out-Null
 
     if ($Autostart) {
         $inicial = "$env:APPDATA\Microsoft\Windows\Start Menu\Programs\Startup"
@@ -386,7 +468,7 @@ function Configurar-Notify {
 
     Escribir-OK 'Indicador de bandeja disponible A PETICION (no deja procesos residentes)'
     Escribir-Info '  Para usarlo cuando lo necesites:'
-    Escribir-Info "    $vbs"
+    Escribir-Info "    $lanza"
     Escribir-Info '  Para detenerlo:'
     Escribir-Info "    powershell -ExecutionPolicy Bypass -File `"$parar`""
     Escribir-Info ''
@@ -422,15 +504,22 @@ function Instalar-OpenSC {
     if (-not (Test-Path $script:CACHE_DIR)) { New-Item -ItemType Directory -Force -Path $script:CACHE_DIR | Out-Null }
 
     if (-not (Descargar-Verificada -Url $url -Destino $dest -HashEsperado $hash)) { return $false }
-    Comprobar-FirmaDigital $dest | Out-Null
+    # La firma NO es decorativa: si no es valida, no se instala.
+    if (-not (Comprobar-FirmaDigital $dest)) {
+        Escribir-Error 'La firma digital del instalador no es valida. NO SE INSTALA.'
+        return $false
+    }
 
     Escribir-Info "Instalando OpenSC $Arquitectura ..."
-    $p = Start-Process msiexec.exe -Wait -PassThru -ArgumentList "/i `"$dest`" /qn /norestart"
-    if ($p.ExitCode -eq 0) {
-        Escribir-OK "OpenSC $Arquitectura instalado."
+    $logMsi = Join-Path $script:CACHE_DIR "opensc-$Arquitectura-install.log"
+    $p = Start-Process msiexec.exe -Wait -PassThru -ArgumentList "/i `"$dest`" /qn /norestart /l*v `"$logMsi`""
+    # 0 = ok; 3010 = ok pero reinicio pendiente; 1641 = ok, reinicio iniciado.
+    if ($p.ExitCode -in @(0, 3010, 1641)) {
+        Escribir-OK "OpenSC $Arquitectura instalado. (msiexec: $($p.ExitCode))"
+        if ($p.ExitCode -ne 0) { Escribir-Aviso 'Hay un reinicio pendiente; puede afectar al primer uso.' }
         return $true
     }
-    Escribir-Error "msiexec devolvio $($p.ExitCode)"
+    Escribir-Error "msiexec devolvio $($p.ExitCode). Log: $logMsi"
     return $false
 }
 

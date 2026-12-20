@@ -11,8 +11,8 @@
 #     3. Instala OpenSC x64    (necesario para AutoFirma, que corre emulado)
 #     4. Detecta tu DNIe y registra el minidriver en Windows
 #     5. Instala el certificado raiz AC RAIZ DNIE 2 (verificado por huella)
-#     6. Configura AutoFirma
-#     7. Activa el indicador de bandeja (opensc-notify)
+#     6. Comprueba AutoFirma (solo lectura)
+#     7. Prepara el indicador de bandeja (a peticion; -ConIndicador = al arranque)
 #     8. Verifica todo y muestra un informe
 #
 #  SEGURIDAD
@@ -57,9 +57,13 @@ if (-not $s.EsSnapdragon) {
 if (-not (Requiere-Administrador)) { exit 1 }
 Escribir-OK 'Permisos de administrador: correctos'
 
+$erroresInstalacion = 0
+
 if ($SoloVerificar) {
-    & "$PSScriptRoot\Verificar.ps1"
-    exit 0
+    # Proceso hijo: Verificar.ps1 termina con `exit <fallos>` y con `&`
+    # mataria esta consola. Como hijo, su codigo se propaga.
+    $pv = Start-Process powershell.exe -Wait -PassThru -ArgumentList '-NoProfile','-ExecutionPolicy','Bypass','-STA','-File',"`"$PSScriptRoot\Verificar.ps1`""
+    exit $pv.ExitCode
 }
 
 # --- 2. OpenSC ARM64 --------------------------------------------------------
@@ -79,6 +83,7 @@ if (Existe-OpenSC 'x64') {
     Escribir-OK "Ya instalado en $script:DIR_OPENSC_X64"
 } else {
     if (-not (Instalar-OpenSC 'x64')) {
+        $erroresInstalacion++
         Escribir-Aviso 'No se pudo instalar OpenSC x64. AutoFirma no vera el DNIe.'
         Escribir-Aviso 'El resto del sistema (navegadores) si deberia funcionar.'
     }
@@ -102,6 +107,7 @@ if (Hay-Tarjeta) {
 }
 
 if (-not $atr) {
+    $erroresInstalacion++
     Escribir-Aviso 'No se ha podido leer la tarjeta. El registro del minidriver queda pendiente.'
     Escribir-Info  'Cuando la tengas, ejecuta de nuevo este script o usa Verificar.ps1.'
 } else {
@@ -137,8 +143,11 @@ if (Existe-Raiz $script:HASH_RAIZ_DNIE2) {
     }
 
     if (Test-Path $crt) {
-        Instalar-Raiz -Fichero $crt -HuellaOficial $script:HASH_RAIZ_DNIE2 | Out-Null
+        if (-not (Instalar-Raiz -Fichero $crt -HuellaOficial $script:HASH_RAIZ_DNIE2)) {
+            $erroresInstalacion++
+        }
     } else {
+        $erroresInstalacion++
         Escribir-Error "No se encontro el .crt dentro del zip ($crt)"
     }
 }
@@ -147,8 +156,8 @@ Escribir-Info '  antes de instalar. Una raiz nunca se instala sin verificar.'
 
 # --- 6. AutoFirma ----------------------------------------------------------
 if (-not $SinAutoFirma) {
-    Escribir-Titulo '6. AutoFirma'
-    Configurar-AutoFirma | Out-Null
+    Escribir-Titulo '6. AutoFirma (comprobacion)'
+    if (-not (Comprobar-AutoFirma)) { $erroresInstalacion++ }
 } else {
     Escribir-Titulo '6. AutoFirma (omitido por -SinAutoFirma)'
 }
@@ -166,11 +175,19 @@ if (-not $SinNotify) {
 
 # --- 8. Verificacion --------------------------------------------------------
 Escribir-Titulo '8. Verificacion'
-& "$PSScriptRoot\Verificar.ps1"
+# Proceso hijo (Verificar.ps1 termina con exit; con & cerraria esta consola).
+$pv = Start-Process powershell.exe -Wait -PassThru -ArgumentList '-NoProfile','-ExecutionPolicy','Bypass','-STA','-File',"`"$PSScriptRoot\Verificar.ps1`""
+if ($pv.ExitCode -ne 0) { Escribir-Aviso "La verificacion reporta $($pv.ExitCode) comprobacion(es) pendiente(s)." }
 
 # --- Resumen ----------------------------------------------------------------
 Escribir-Titulo 'Instalacion terminada'
-Escribir-OK 'El equipo deberia estar preparado para usar el DNIe.'
+if ($erroresInstalacion -eq 0 -and $pv.ExitCode -eq 0) {
+    Escribir-OK 'El equipo esta preparado para usar el DNIe.'
+} elseif ($erroresInstalacion -gt 0) {
+    Escribir-Aviso "Instalacion incompleta: $erroresInstalacion paso(s) con problema. Revisa el informe de arriba."
+} else {
+    Escribir-Aviso 'Instalacion aplicada, pero quedan comprobaciones pendientes (ver informe).'
+}
 Write-Host ''
 Write-Host '  Comprobacion rapida:' -ForegroundColor Cyan
 Write-Host '    1. Abre el navegador y entra en una sede electronica'
@@ -178,8 +195,10 @@ Write-Host '    2. Elige "Acceder con certificado" y selecciona el de AUTENTICAC
 Write-Host '    3. Si te pide PIN, teclealo TU (nunca un script)'
 Write-Host ''
 Write-Host '  Si algo falla:' -ForegroundColor Cyan
-Write-Host '    powershell -ExecutionPolicy Bypass -File .\Diagnostico.ps1'
+Write-Host '    .\Diagnostico.cmd   (o: powershell -ExecutionPolicy Bypass -File .\Diagnostico.ps1)'
 Write-Host ''
 Write-Host '  Para revertir todo:' -ForegroundColor Cyan
-Write-Host '    powershell -ExecutionPolicy Bypass -File .\Desinstalar.ps1'
+Write-Host '    .\Desinstalar.cmd'
 Write-Host ''
+
+exit ([Math]::Min($erroresInstalacion + $(if ($pv.ExitCode -ne 0) { 1 } else { 0 }), 200))

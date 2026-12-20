@@ -1,8 +1,8 @@
 # DNIe para portátiles con Snapdragon X (Windows ARM64)
 
 Prepara un portátil con procesador **Qualcomm Snapdragon X** para usar el **DNI
-electrónico** español, e instala un indicador de bandeja que muestra si la tarjeta
-está introducida.
+electrónico** español. Incluye un indicador de bandeja opcional que muestra si la
+tarjeta está introducida (sin procesos residentes por defecto).
 
 > **Estado**: probado y funcionando en un ordenador con Snapdragon X y Windows 11
 > ARM64, con lector ACS CCID y DNIe vigente. Acceso verificado en sedes electrónicas.
@@ -85,8 +85,8 @@ Si no, el script lo detecta, te pide que lo pongas y sigue.
 | **OpenSC 0.27.1 x64** | PKCS#11 para AutoFirma (que corre emulado) | SHA256 + firma digital |
 | **Entrada `DNIe (OpenSC)`** en la base Calais | Que Windows sepa qué minidriver cargar | — |
 | **AC RAIZ DNIE 2** | Que la cadena de certificados cierre | Huella SHA-1 contra la oficial |
-| **AutoFirma** (config.) | Firmar documentos | — |
-| **opensc-notify** | Icono de bandeja y avisos de inserción | — |
+| **AutoFirma** (comprobación) | Leer los certificados del DNIe para firmar | `listaliases -store dni` |
+| **opensc-notify** + `opensc.conf` | Avisos del sistema al insertar/extraer | Las notificaciones vienen **desactivadas**; se activan en `opensc.conf` |
 
 ### Uso ocasional, sin procesos residentes
 
@@ -210,14 +210,14 @@ cuenta. Por eso se instalan **ambas** versiones de OpenSC.
 | `DNIe-Comun.ps1` | Funciones compartidas (no ejecutar directamente) | — |
 
 > Los `.cmd` son lanzadores de una línea que llaman al `.ps1` con
-> `-ExecutionPolicy Bypass`. Serven para que funcionen en equipos con la
+> `-ExecutionPolicy Bypass`. Sirven para que funcionen en equipos con la
 > política de ejecución en `Restricted`, **sin tocar la configuración de seguridad**.
 
 ### Parámetros de `Instalar.ps1`
 
 | Parámetro | Efecto |
 |---|---|
-| `-SinAutoFirma` | No configura AutoFirma |
+| `-SinAutoFirma` | No comprueba AutoFirma al terminar la instalación |
 | `-SinNotify` | No prepara el indicador de bandeja |
 | `-ConIndicador` | **Añade el indicador al arranque** (por defecto NO) |
 | `-SoloVerificar` | No instala nada, sólo ejecuta la verificación |
@@ -288,7 +288,7 @@ y compártalo con las huellas publicadas ahí.
 ## Licencia
 
 Este proyecto se publica bajo licencia **MIT** (ver [`LICENSE`](LICENSE)): puedes usarlo,
-modificararlo y redistribuirlo libremente, manteniendo el aviso de copyright.
+modificarlo y redistribuirlo libremente, manteniendo el aviso de copyright.
 
 **Qué incluye la licencia:** únicamente los scripts y la documentación de este
 repositorio.

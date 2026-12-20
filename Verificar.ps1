@@ -18,6 +18,9 @@ $ErrorActionPreference = 'Continue'
 
 $script:FALLOS = 0
 $script:SALTADOS = 0
+# Inicializada SIEMPRE: sin esto, si falta OpenSC el script explotaba con
+# "La variable '$script:HAY_TARJETA' no se ha establecido" (StrictMode).
+$script:HAY_TARJETA = $false
 function Comprobar([string]$titulo, [bool]$ok, [string]$detalle) {
     if ($ok) { Escribir-OK $titulo }
     else     { Escribir-Error $titulo; $script:FALLOS++ }
@@ -55,7 +58,10 @@ if (-not $armOk) {
     $out  = (cmd /c "`"$tool`" --list-slots 2>&1") -join "`r`n"
     Write-Host $out
 
-    $script:HAY_TARJETA = ($out -notmatch '\(empty\)')
+    # Senal POSITIVA (Hay-Tarjeta lee el ATR), no "ausencia de (empty)":
+    # si el lector esta desconectado, pkcs11-tool no imprime "(empty)" y la
+    # version negativa decia falsamente que habia tarjeta.
+    $script:HAY_TARJETA = (Hay-Tarjeta)
     $esNuestro = ($out -match 'DNI electr')   # "DNI electronico"
     Comprobar 'La tarjeta se detecta' $script:HAY_TARJETA ''
     if ($script:HAY_TARJETA) {
@@ -76,7 +82,8 @@ if (-not $script:HAY_TARJETA) {
 } else {
     cmd /c "certutil -scinfo > `"$log`" 2>&1" | Out-Null
     $lineas = @(Get-Content $log -ErrorAction SilentlyContinue)
-    $nombreResuelto = [bool]($lineas | Select-String -Pattern 'Tarjeta:\s*\S')
+    # Locale-independiente: certutil localizada imprime "Tarjeta:" o "Card:".
+    $nombreResuelto = [bool]($lineas | Select-String -Pattern '(Tarjeta|Card):\s*\S')
     Comprobar 'Windows resuelve el nombre del tipo de tarjeta' $nombreResuelto ''
     if (-not $nombreResuelto) {
         Escribir-Info '        Si "Tarjeta:" sale vacio, el ATR del registro no esta bien'
@@ -99,14 +106,19 @@ $dnie2 = [bool](Get-ChildItem Cert:\LocalMachine\Root -ErrorAction SilentlyConti
         Where-Object { $_.Thumbprint -eq $script:HASH_RAIZ_DNIE2 })
 Comprobar 'AC RAIZ DNIE 2 (la que usan los DNIe actuales)' $dnie2 ''
 
-$cadenaOk = -not [bool]($lineas | Select-String -Pattern 'CERT_E_CHAINING|PARTIAL_CHAIN')
-Comprobar 'La cadena cierra hasta una raiz de confianza' $cadenaOk ''
+if (-not $script:HAY_TARJETA -or $lineas.Count -eq 0) {
+    # Sin tarjeta no hay cadena que evaluar: NO darla por buena.
+    Omitir 'La cadena cierra hasta una raiz de confianza' 'Sin tarjeta no se ha podido comprobar la cadena.'
+} else {
+    $cadenaOk = -not [bool]($lineas | Select-String -Pattern 'CERT_E_CHAINING|PARTIAL_CHAIN')
+    Comprobar 'La cadena cierra hasta una raiz de confianza' $cadenaOk ''
 
-$untrusted = [bool]($lineas | Select-String -Pattern 'CERT_E_UNTRUSTEDCA')
-if ($untrusted) {
-    Escribir-Aviso 'CERT_E_UNTRUSTEDCA: la cadena se valida pero la politica de Windows'
-    Escribir-Aviso '  no confia en la raiz por estar instalada manualmente. Suele ser'
-    Escribir-Aviso '  inocuo en navegadores; si una sede te la rechaza, mira Diagnostico.ps1.'
+    $untrusted = [bool]($lineas | Select-String -Pattern 'CERT_E_UNTRUSTEDCA')
+    if ($untrusted) {
+        Escribir-Aviso 'CERT_E_UNTRUSTEDCA: la cadena se valida pero la politica de Windows'
+        Escribir-Aviso '  no confia en la raiz por estar instalada manualmente. Suele ser'
+        Escribir-Aviso '  inocuo en navegadores; si una sede te la rechaza, mira Diagnostico.ps1.'
+    }
 }
 
 # --- 4. AutoFirma ----------------------------------------------------------
@@ -172,3 +184,7 @@ if ($script:FALLOS -eq 0 -and $script:SALTADOS -eq 0) {
 Write-Host ''
 Write-Host "  Log de certutil: $log" -ForegroundColor DarkGray
 Write-Host ''
+
+# Codigo de salida util para automatizacion (solo cuenta fallos, no omitidos).
+# OJO: usa `exit`, por eso Instalar.ps1 lo invoca como proceso hijo, no con &.
+exit ([Math]::Min($script:FALLOS, 200))

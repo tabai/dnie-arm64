@@ -1,4 +1,4 @@
-# =============================================================================
+﻿# =============================================================================
 #  Desinstalar.ps1  -  Revierte todo lo que instala el paquete
 #
 #  Uso:
@@ -7,8 +7,10 @@
 #     powershell -ExecutionPolicy Bypass -File .\Desinstalar.ps1 -Todo -ConservarOpenSC
 #
 #  Quita:
+#     - El indicador de estado si estuviera abierto (Estado-DNIe.ps1)
 #     - El registro del minidriver del DNIe (vista nativa y WOW6432Node)
 #     - El indicador de bandeja (del arranque y del proceso)
+#     - La configuracion de notificaciones en opensc.conf (restaura el .bak)
 #     - La configuracion de AutoFirma que se anadio
 #     - El certificado raiz AC RAIZ DNIE 2 (opcional)
 #     - OpenSC ARM64 y x64 (opcional)
@@ -46,6 +48,22 @@ if (-not $Todo) {
     }
 }
 
+# --- 0. Procesos residentes (ANTES de tocar ficheros) ---------------------
+# El indicador (Estado-DNIe.ps1) mantiene opensc-tool en ejecucion
+# periodicamente; si desinstalamos OpenSC con el abierto, los MSI pueden
+# fallar por ficheros en uso y quedaria un icono huerfano.
+Escribir-Titulo '0. Indicadores en ejecucion'
+$yo = $PID
+$parados = 0
+Get-CimInstance Win32_Process -Filter "Name='powershell.exe'" |
+    Where-Object { $_.ProcessId -ne $yo -and $_.CommandLine -match 'Estado-DNIe\.ps1' } |
+    ForEach-Object {
+        Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue
+        Escribir-OK "Indicador de estado detenido (pid $($_.ProcessId))"
+        $parados++
+    }
+if ($parados -eq 0) { Escribir-Info 'No habia ningun indicador abierto.' }
+
 # --- 1. Registro del minidriver -------------------------------------------
 Escribir-Titulo '1. Registro del minidriver'
 Eliminar-RegistroDNIe
@@ -53,6 +71,7 @@ Eliminar-RegistroDNIe
 # --- 2. Indicador de bandeja ----------------------------------------------
 Escribir-Titulo '2. Indicador de bandeja'
 Eliminar-Notify
+Restaurar-OpenscConf
 
 # --- 3. Configuracion de AutoFirma ---------------------------------------
 Escribir-Titulo '3. Configuracion de AutoFirma'
@@ -100,7 +119,8 @@ if (-not $ConservarOpenSC) {
             $codigo = Split-Path $clave.PSPath -Leaf
             Escribir-Info "Desinstalando $nombre ..."
             $p = Start-Process msiexec.exe -Wait -PassThru -ArgumentList "/x `"$codigo`" /qn /norestart"
-            if ($p.ExitCode -eq 0) { Escribir-OK "Desinstalado: $nombre" }
+            # 3010/1641 tambien son exito (reinicio pendiente/iniciado).
+            if ($p.ExitCode -in @(0, 3010, 1641)) { Escribir-OK "Desinstalado: $nombre (msiexec: $($p.ExitCode))" }
             else { Escribir-Aviso "msiexec devolvio $($p.ExitCode) para $nombre" }
         } else {
             Escribir-Info "No esta instalado: $nombre"

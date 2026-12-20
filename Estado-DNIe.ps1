@@ -33,20 +33,22 @@ function Es-ATR([string]$texto) {
     return [bool]([regex]::IsMatch($unido, '(?<![0-9A-Fa-f])([0-9A-Fa-f]{2}[ :,]+){5,}[0-9A-Fa-f]{2}(?![0-9A-Fa-f])'))
 }
 
+# UNA sola lectura por ciclo: devuelve Presente + ATR a la vez.
+# (Antes se llamaba a la herramienta hasta 3 veces por ciclo: estado, log y
+# UI; ademas, si la tarjeta cambiaba entre llamadas, el icono y el ATR
+# mostrado podian no corresponder.)
 # Senal POSITIVA: que se lea un ATR. Nunca se da por conectada por defecto.
-function Estado-Tarjeta {
-    if (-not (Test-Path $script:TOOL_ATR)) { return $false }
-    try { $out = (cmd /c "`"$script:TOOL_ATR`" --atr 2>&1") -join ' ' } catch { return $false }
-    return (Es-ATR $out)
-}
-
-function ATR-Actual {
-    if (-not (Test-Path $script:TOOL_ATR)) { return $null }
-    try { $out = (cmd /c "`"$script:TOOL_ATR`" --atr 2>&1") -join ' ' } catch { return $null }
-    $unido = ($out -replace '\s+', ' ')
-    $m = [regex]::Match($unido, '(?<![0-9A-Fa-f])(([0-9A-Fa-f]{2}[ :,]+){5,}[0-9A-Fa-f]{2})(?![0-9A-Fa-f])')
-    if ($m.Success) { return ($m.Groups[1].Value -replace '[^0-9a-fA-F]','') }
-    return $null
+function Leer-EstadoActual {
+    $atrHex = $null
+    if (Test-Path $script:TOOL_ATR) {
+        try {
+            $out = (cmd /c "`"$script:TOOL_ATR`" --atr 2>&1") -join ' '
+            $unido = ($out -replace '\s+', ' ')
+            $m = [regex]::Match($unido, '(?<![0-9A-Fa-f])(([0-9A-Fa-f]{2}[ :,]+){5,}[0-9A-Fa-f]{2})(?![0-9A-Fa-f])')
+            if ($m.Success) { $atrHex = ($m.Groups[1].Value -replace '[^0-9a-fA-F]','') }
+        } catch { $atrHex = $null }
+    }
+    return [pscustomobject]@{ Presente = ($null -ne $atrHex); ATR = $atrHex }
 }
 
 function Nuevo-Icono([System.Drawing.Color]$color, [bool]$conTarjeta) {
@@ -69,6 +71,16 @@ function Nuevo-Icono([System.Drawing.Color]$color, [bool]$conTarjeta) {
     $icono = [System.Drawing.Icon]::FromHandle($hIcon)
     $g.Dispose()
     return $icono
+}
+
+# Una sola instancia: lanzar dos veces no debe crear dos iconos ni duplicar
+# las lecturas de la tarjeta. Mutex con nombre en la sesion del usuario.
+$script:mutex = New-Object System.Threading.Mutex($false, 'Local\DNIeEstadoIndicador')
+$script:esUnico = $false
+try { $script:esUnico = $script:mutex.WaitOne(0) } catch { $script:esUnico = $true }
+if (-not $script:esUnico) {
+    Escribir-Log 'otra instancia ya esta en ejecucion: saliendo sin duplicar el icono'
+    return
 }
 
 # Objetos en $script: para que los manejadores los resuelvan siempre.
@@ -99,18 +111,19 @@ $miSalir.Add_Click({ Escribir-Log 'terminado (menu Salir)'; $script:corriendo = 
 
 function Actualizar-Estado {
     try {
-        $presente = Estado-Tarjeta
+        $estado = Leer-EstadoActual
+        $presente = $estado.Presente
         $script:ticks++
         if ($presente -ne $script:ultimoEstado) {
             Escribir-Log ("CAMBIO  ->  " + $(if($presente){'CON tarjeta'}else{'SIN tarjeta'}) +
-                          "   atr=" + $(if($presente){ATR-Actual}else{'-'}))
+                          "   atr=" + $(if($presente){$estado.ATR}else{'-'}))
         } elseif ($script:ticks % 30 -eq 0) {
             Escribir-Log ("latido  ->  " + $(if($presente){'CON tarjeta'}else{'SIN tarjeta'}))
         }
         if ($presente -eq $script:ultimoEstado) { return }
         $script:ultimoEstado = $presente
         if ($presente) {
-            $atr = ATR-Actual
+            $atr = $estado.ATR
             $script:notify.Icon = $script:iconoOn
             $script:notify.Text = 'DNIe conectado - listo para usar'
             if ($atr) {
@@ -147,4 +160,5 @@ while ($script:corriendo) {
 
 $script:notify.Visible = $false
 $script:notify.Dispose()
+try { if ($script:esUnico) { $script:mutex.ReleaseMutex() } $script:mutex.Dispose() } catch { }
 Escribir-Log 'indicador terminado'
